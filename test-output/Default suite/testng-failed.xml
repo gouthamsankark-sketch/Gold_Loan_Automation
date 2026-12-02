@@ -3,13 +3,13 @@
 <suite name="Failed suite [Default suite]" guice-stage="DEVELOPMENT">
   <test thread-count="5" name="Default test(failed)">
     <classes>
-      <class name="mainPack.Branch_LeadCreation">
+      <class name="mainPack.Loan_Jurney">
         <methods>
           <include name="tearDown"/>
-          <include name="creatLead" invocation-numbers="0"/>
           <include name="DriverSet"/>
+          <include name="runLeadToKycFlow" invocation-numbers="0"/>
         </methods>
-      </class> <!-- mainPack.Branch_LeadCreation -->
+      </class> <!-- mainPack.Loan_Jurney -->
     </classes>
   </test> <!-- Default test(failed) -->
 </suite> <!-- Failed suite [Default suite] -->
