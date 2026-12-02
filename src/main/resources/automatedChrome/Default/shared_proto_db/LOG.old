@@ -1,0 +1,7 @@
+2026/11/25-12:29:44.275 545c Reusing MANIFEST C:\Users\cf26957\.eclipse\Goldloan-UAT-Automation\src\main\resources\automatedChrome\Default\shared_proto_db/MANIFEST-000001
+2026/11/25-12:29:44.286 545c Recovering log #13
+2026/11/25-12:29:44.290 545c Reusing old log C:\Users\cf26957\.eclipse\Goldloan-UAT-Automation\src\main\resources\automatedChrome\Default\shared_proto_db/000013.log 
+2026/11/25-12:30:15.541 654c Compacting 2@0 + 1@1 files
+2026/11/25-12:30:15.550 654c Generated table #16@0: 1312 keys, 29527 bytes
+2026/11/25-12:30:15.550 654c Compacted 2@0 + 1@1 files => 29527 bytes
+2026/11/25-12:30:15.551 654c compacted to: files[ 0 1 1 0 0 0 0 ]

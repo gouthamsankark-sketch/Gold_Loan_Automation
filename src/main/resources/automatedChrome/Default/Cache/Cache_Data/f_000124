@@ -1,0 +1,660 @@
+var GetCustomDomName = '127.0.0.1';
+var finalUrl = "";
+var MethodInfo = "";
+var MethodCapture = "";
+var OldPort = false;
+var SuccessFlag = 0;
+var txtDeviceInfo = "";
+var txtPidData = "";
+var txtPidOptions = "";
+
+
+/**
+ * Wraps a jQuery $.ajax call in a native Promise so it is compatible with
+ * async/await. This replaces the old "async: false" (synchronous XHR) pattern
+ * which was blocked by Chrome 150+ stricter main-thread scheduling enforcement.
+ *
+ * Chrome 149 tolerated synchronous XHR on the main thread. Chrome 150 began
+ * forcibly terminating them mid-flight, causing the "parent thread closed
+ * before child responds" error seen during RD service port scanning.
+ */
+function ajaxAsync(options) {
+    return new Promise(function (resolve, reject) {
+        $.ajax($.extend({}, options, {
+            async: true,  // Always async — never block the main thread
+            success: function (data) { resolve(data); },
+            error: function (jqXHR, textStatus, errorThrown) {
+                reject(errorThrown || textStatus || 'Ajax error');
+            }
+        }));
+    });
+}
+
+
+/**
+ * Probes RD service ports sequentially and calls CaptureAvdm on the first
+ * READY device found.
+ *
+ * FIX (Chrome 150+): Converted from synchronous XHR (async:false) to
+ * async/await using ajaxAsync(). Each port probe is now a non-blocking
+ * awaited Promise, keeping the main thread free between probes.
+ */
+async function discoverAvdm() {
+
+    var startPort = parseInt($("#rd_start_port").val());
+    var endPort = parseInt($("#rd_end_port").val());
+    var rd_port1 = parseInt($("#rd_port1").val());
+    var rd_port2 = parseInt($("#rd_port2").val());
+
+    SuccessFlag = 0;
+    var primaryUrl = "http://" + GetCustomDomName + ":";
+
+    try {
+        if (window.location.href.indexOf("https") >= 0) {
+            primaryUrl = "https://" + GetCustomDomName + ":";
+        }
+    } catch (e) { }
+
+    for (var i = startPort - 1; i <= endPort; i++) {
+        if (primaryUrl === "https://" + GetCustomDomName + ":" && OldPort === true) {
+            i = rd_port1;
+        }
+        if (i === startPort - 1) {
+            primaryUrl = "https://" + GetCustomDomName + ":";
+            i = rd_port2;
+        }
+
+        try {
+            // Each port probe is now async — no main-thread blocking
+            var data = await ajaxAsync({
+                type: "RDSERVICE",
+                crossDomain: true,
+                url: primaryUrl + i.toString(),
+                contentType: "text/xml; charset=utf-8",
+                processData: false,
+                cache: false
+            });
+
+            var xmlstr;
+            var $doc;
+            try {
+                xmlstr = data.xml ? data.xml : (new XMLSerializer()).serializeToString(data);
+                $doc = $.parseXML(xmlstr);
+            } catch (e) {
+                $doc = $.parseXML(data);
+            }
+
+            txtDeviceInfo = data;
+            finalUrl = primaryUrl + i.toString();
+
+            var CmbData1 = $($doc).find('RDService').attr('status');
+            var CmbData2 = $($doc).find('RDService').attr('info');
+
+            if (CmbData1 === 'READY') {
+
+                if ($($doc).find('Interface').eq(0).attr('path') === "/rd/capture") {
+                    MethodCapture = $($doc).find('Interface').eq(0).attr('path');
+                }
+                if ($($doc).find('Interface').eq(1).attr('path') === "/rd/capture") {
+                    MethodCapture = $($doc).find('Interface').eq(1).attr('path');
+                }
+                if ($($doc).find('Interface').eq(0).attr('path') === "/rd/info") {
+                    MethodInfo = $($doc).find('Interface').eq(0).attr('path');
+                }
+                if ($($doc).find('Interface').eq(1).attr('path') === "/rd/info") {
+                    MethodInfo = $($doc).find('Interface').eq(1).attr('path');
+                }
+
+                var radioType = document.querySelector('input[name="btnradio"]:checked').value;
+
+                if ((radioType === "iris" && RegExp('\\b' + 'Iris' + '\\b').test(CmbData2) === true) ||
+                    (radioType === "finger" && (
+                        RegExp('\\b' + 'MFS110' + '\\b').test(CmbData2) === true ||
+                        RegExp('\\b' + 'Biometric Device' + '\\b').test(CmbData2) === true ||
+                        RegExp('\\b' + 'Access Computech' + '\\b').test(CmbData2) === true
+                    ))) {
+                    finalUrl = finalUrl;
+                    SuccessFlag = 1;
+                }
+            }
+
+        } catch (e) {
+            // This port probe failed — not fatal, continue to next port
+            if (i === 8005 && OldPort === true) {
+                OldPort = false;
+                i = 11099;
+            }
+        }
+
+        if (SuccessFlag === 1) {
+            loader('Connection Established');
+            break;
+        } else if (i === rd_port2) {
+            primaryUrl = "https://" + GetCustomDomName + ":";
+            i = startPort - 1;
+        }
+    }
+
+    if (SuccessFlag === 0) {
+        captureBiometricData();
+    } else {
+        setTimeout(CaptureAvdm, 100);
+    }
+}
+
+
+async function captureBiometricData() {
+    var xmldata;
+    var radio = document.querySelector('input[name="btnradio"]:checked').value;
+    if (radio === 'iris') {
+        var irisxml = $('#irisxml').val();
+        xmldata = irisxml;
+    }
+    if (radio === 'finger') {
+        var fprintxml = $('#fprintxml').val();
+        xmldata = fprintxml;
+    }
+
+    try {
+        loader('Connecting with APK');
+
+        if (window?.flutter_inappwebview != undefined) {
+            var result = await window.flutter_inappwebview.callHandler("fingerPrint", xmldata);
+            CallBioFunction(result);
+        } else {
+            var result = await window.Mantra.Capture(0, xmldata);
+            CallBioFunction(result);
+        }
+
+    } catch (error) {
+        loader('Connection failed Please try again.');
+        setTimeout(function () {
+            hiderLoader();
+            $('#capture').show();
+        }, 5000);
+        return null;
+    }
+}
+
+
+/**
+ * Fetches device information from the connected RD service.
+ *
+ * FIX (Chrome 150+): Converted from synchronous XHR (async:false) to
+ * async/await using ajaxAsync().
+ */
+async function deviceInfoAvdm() {
+
+    try {
+        var data = await ajaxAsync({
+            type: "DEVICEINFO",
+            crossDomain: true,
+            url: finalUrl + MethodInfo,
+            contentType: "text/xml; charset=utf-8",
+            processData: false
+        });
+
+        txtDeviceInfo = data;
+        console.log($.parseXML(data));
+
+        var $doc = $.parseXML(data);
+        var dpid = $($doc).find('DeviceInfo').attr('dpId');
+
+        loader('Biometric Device : ' + dpid + ' Connected');
+
+        setTimeout(CaptureAvdm, 100);
+        CaptureAvdm();
+
+    } catch (e) {
+        hiderLoader();
+        $('#capture').show();
+        alert(e);
+    }
+}
+
+
+/**
+ * Performs biometric data capture from the connected RD service device.
+ *
+ * FIX (Chrome 150+): Converted from synchronous XHR (async:false) to
+ * async/await using ajaxAsync(). Previously the sync call blocked the main
+ * thread for up to 30 seconds (the capture timeout), which Chrome 150 began
+ * terminating mid-flight.
+ */
+async function CaptureAvdm() {
+    var xmldata;
+    var radio = document.querySelector('input[name="btnradio"]:checked').value;
+    if (radio === 'iris') {
+        var irisxml = $('#irisxml').val();
+        xmldata = irisxml;
+    }
+    if (radio === 'finger') {
+        var fprintxml = $('#fprintxml').val();
+        xmldata = fprintxml;
+    }
+
+    try {
+        var data = await ajaxAsync({
+            type: "CAPTURE",
+            crossDomain: true,
+            url: finalUrl + MethodCapture,
+            data: xmldata,
+            contentType: "text/xml; charset=utf-8",
+            processData: false
+        });
+
+        try {
+            var xmlstr = data.xml ? data.xml : (new XMLSerializer()).serializeToString(data);
+            data = xmlstr;
+        } catch (e) { }
+
+        txtPidData = data;
+        txtPidOptions = xmldata;
+
+        var $doc = $.parseXML(data);
+        var Message = $($doc).find('Resp').attr('errInfo');
+
+        if (!Message.toLowerCase().includes("uccess") && Message !== "") {
+            alert(Message);
+            hiderLoader();
+            $('#capture').show();
+            return;
+        }
+
+        loader('Fetching Data...');
+        setTimeout(function () {
+            biometricSubmit(data);
+        }, 100);
+
+    } catch (e) {
+        hiderLoader();
+        $('#capture').show();
+        alert(e);
+    }
+}
+
+
+function CallBioFunction(data) {
+    var $doc = $.parseXML(data);
+    var Message = $($doc).find('Resp').attr('errInfo');
+
+    if (!Message.toLowerCase().includes("uccess") && Message !== "") {
+        alert(Message);
+        loader(Message);
+        setTimeout(function () {
+            hiderLoader();
+            $('#capture').show();
+        }, 5000);
+        return;
+    }
+
+    loader('Fetching Data...');
+    setTimeout(function () {
+        biometricSubmit(data);
+    }, 100);
+}
+
+
+async function CaptureFaceAuthNew() {
+    try {
+        // alert("Faceauth Init");
+        console.log("Faceauth Init");
+
+        if (window?.flutter_inappwebview != undefined) {
+
+            try {
+                loader('Connecting to Face Auth App...');
+
+                const handleFaceAuth = await window.flutter_inappwebview.callHandler("FaceAuth");
+                const xmlResponse = atob(handleFaceAuth.res);
+                const parsing = JSON.parse(xmlResponse);
+
+                // This one is for Error
+                if (parsing.type === "Error") {
+                    loader('Capture Error');
+                    setTimeout(function () {
+                        hiderLoader();
+                        $('#capture').show();
+                    }, 5000);
+                    console.log("Error", parsing.data);
+                } else {
+                    loader('Fetching Data...');
+                    setTimeout(function () {
+                        biometricSubmit(parsing.data);
+                    }, 100);
+                }
+            } catch (ex) {
+                loader("Error or Not able detect faceauth app." + ex);
+                setTimeout(function () {
+                    hiderLoader();
+                    $('#capture').show();
+                }, 5000);
+            }
+
+        } else if (window?.CholaBioAuth) {
+            console.log("Inside CholaBioAuth");
+            var xmldata = $('#faceauthxml').val();
+
+            // FIX (Chrome 150+): Register the callback BEFORE calling the native method.
+            // Previously window.onActivityResultCallback was assigned AFTER the
+            // CholaBioAuth.CaptureFaceAuth() call. Chrome 150's faster Android WebView
+            // execution means the native layer can fire the callback before the
+            // assignment is reached, silently dropping the result.
+            window.onActivityResultCallback = (result) => {
+                console.log(result);
+                try {
+                    const parsing = JSON.parse(result);
+
+                    if (parsing.type === 'Response') {
+                        loader('Fetching Data...');
+                        setTimeout(function () {
+                            biometricSubmit(parsing.data);
+                        }, 100);
+                    } else if (parsing.type === 'Error') {
+                        loader(parsing.data);
+                    } else {
+                        loader("Something Went Wrong...");
+                    }
+                } catch (ex) {
+                    console.log(ex);
+                }
+            };
+
+            // Call native method AFTER the callback is registered
+            window.CholaBioAuth.CaptureFaceAuth(xmldata);
+            console.log("after method");
+
+        } else {
+            console.log("CaptureFaceAuth");
+            CaptureFaceAuth();
+        }
+
+    } catch (es) {
+        console.log(es);
+    }
+}
+
+
+/**
+ * Connects to the AadhaarFaceRd app via WebSocket and performs face
+ * authentication.
+ *
+ * Android Mobile & Chrome 150+ Optimization:
+ * 1. Android Loopback Fallback Chain: Tries ws://127.0.0.1:9710/ -> ws://localhost:9710/
+ *    -> wss://127.0.0.1:9710/ -> wss://localhost:9710/. Android local RD daemons bind
+ *    unencrypted to IPv4 127.0.0.1. Chromium treats 127.0.0.1 loopback as a trusted origin.
+ * 2. 3-Tier Timeout Management:
+ *    - Initial Connection Timeout: 8s (Android) / 5s (Desktop) per URL attempt.
+ *    - Face Auth Capture Timeout: 60s (Android) / 45s (Desktop) to allow user face scan
+ *      in the native Android Face RD app overlay without premature JS timeout.
+ *    - Teardown Safety Fallback: 5s (Android) / 3s (Desktop) to accommodate Android tab
+ *      resume latency after returning from the camera app.
+ * 3. Clean Teardown: Sends Close frame and initiates ws.close() handshake, deferring
+ *    biometricSubmit() to ws.onclose so page navigation does not destroy the socket.
+ */
+function CaptureFaceAuth() {
+
+    var xmldata = $('#faceauthxml').val();
+
+    loader("Connecting to Face Auth App...");
+
+    var ws = null;
+    var connectionTimeout = null;
+    var captureTimeout = null;
+    var submitTimeout = null;
+    var submitted = false;
+
+    // Detect Android / Mobile environment
+    var isAndroid = /Android/i.test(navigator.userAgent);
+    var isMobile = isAndroid || /iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+
+    // Timeout settings (in milliseconds)
+    var CONNECT_TIMEOUT_MS = isMobile ? 30000 : 60000;    // Connection setup per URL
+    var CAPTURE_TIMEOUT_MS = isMobile ? 60000 : 45000;  // Waiting for face scan completion
+    var TEARDOWN_SAFETY_MS = isMobile ? 5000 : 3000;    // Safety fallback after ws.close()
+
+    // Host & Protocol Fallback Candidates
+    var urlCandidates = [
+        "ws://127.0.0.1:9710/",
+        "ws://localhost:9710/"
+    ];
+    if (window.location.protocol === "https:") {
+        urlCandidates.push("wss://127.0.0.1:9710/");
+        urlCandidates.push("wss://localhost:9710/");
+    }
+    var candidateIndex = 0;
+
+
+    function clearTimers() {
+        if (connectionTimeout !== null) {
+            clearTimeout(connectionTimeout);
+            connectionTimeout = null;
+        }
+        if (captureTimeout !== null) {
+            clearTimeout(captureTimeout);
+            captureTimeout = null;
+        }
+        if (submitTimeout !== null) {
+            clearTimeout(submitTimeout);
+            submitTimeout = null;
+        }
+        console.log("Face Auth timers cleared");
+    }
+
+
+    function doSubmit(xmlResponse) {
+        if (submitted) {
+            return;
+        }
+
+        submitted = true;
+        clearTimers();
+
+        console.log("Submitting Face Auth response");
+
+        setTimeout(function () {
+            biometricSubmit(xmlResponse);
+        }, 100);
+    }
+
+
+    function showConnectionError(message) {
+        clearTimers();
+        console.error("Face Auth:", message);
+        loader(message);
+
+        setTimeout(function () {
+            hiderLoader();
+            $('#capture').show();
+        }, 30000);
+    }
+
+
+    function initWebSocketConnection() {
+        if (candidateIndex >= urlCandidates.length) {
+            showConnectionError("Check if FaceAuth is Running...");
+            return;
+        }
+
+        var wsUrl = urlCandidates[candidateIndex];
+
+        console.log("====================================");
+        console.log("Face Auth WebSocket Attempting (" + (candidateIndex + 1) + "/" + urlCandidates.length + "):", wsUrl);
+        console.log("Environment: " + (isAndroid ? "Android Mobile" : isMobile ? "Mobile" : "Desktop"));
+        console.log("====================================");
+
+        var connectionOpened = false;
+
+        try {
+            ws = new WebSocket(wsUrl);
+
+            // 1. Initial Connection Timeout
+            connectionTimeout = setTimeout(function () {
+                if (ws && ws.readyState === WebSocket.CONNECTING) {
+                    console.warn("Face Auth connection timeout (" + CONNECT_TIMEOUT_MS + "ms) on " + wsUrl + ", trying fallback...");
+                    try { ws.close(); } catch (e) { }
+                    candidateIndex++;
+                    initWebSocketConnection();
+                }
+            }, CONNECT_TIMEOUT_MS);
+
+            ws.onopen = function () {
+                connectionOpened = true;
+                console.log("Face Auth WebSocket CONNECTED to " + wsUrl);
+
+                if (connectionTimeout !== null) {
+                    clearTimeout(connectionTimeout);
+                    connectionTimeout = null;
+                }
+
+                loader("Face Auth App Connected...");
+            };
+
+            ws.onerror = function (event) {
+                console.error("Face Auth WebSocket ERROR on " + wsUrl, event);
+
+                if (!connectionOpened && candidateIndex + 1 < urlCandidates.length) {
+                    console.log("Connection failed on " + wsUrl + ", trying next fallback candidate...");
+                    if (connectionTimeout !== null) {
+                        clearTimeout(connectionTimeout);
+                        connectionTimeout = null;
+                    }
+                    candidateIndex++;
+                    initWebSocketConnection();
+                } else if (!connectionOpened) {
+                    showConnectionError("Check if FaceAuth is Running...");
+                }
+            };
+
+            ws.onclose = function (event) {
+                console.log("Face Auth WebSocket CLOSED. Code:", event.code, "Reason:", event.reason, "Was Clean:", event.wasClean);
+                if (!submitted) {
+                    clearTimers();
+                }
+            };
+
+            ws.onmessage = function (event) {
+                console.log("Face Auth Message:", event.data);
+                try {
+                    if (event.data === "Initialized") {
+                        console.log("Face Auth Initialized");
+                        var pidRequest = {
+                            "type": "Initiate",
+                            "data": xmldata
+                        };
+                        if (ws.readyState === WebSocket.OPEN) {
+                            ws.send(JSON.stringify(pidRequest));
+
+                            // 2. Start Capture Timeout while user scans face in native RD app
+                            captureTimeout = setTimeout(function () {
+                                console.error("Face Auth capture timed out after " + CAPTURE_TIMEOUT_MS + "ms");
+                                try { ws.close(); } catch (e) { }
+                                showConnectionError("Face Auth Capture Timed Out");
+                            }, CAPTURE_TIMEOUT_MS);
+
+                        } else {
+                            showConnectionError("Face Auth connection lost");
+                        }
+                    } else {
+                        // Received response message from Face RD app, clear capture timeout
+                        if (captureTimeout !== null) {
+                            clearTimeout(captureTimeout);
+                            captureTimeout = null;
+                        }
+
+                        var parsingData = JSON.parse(event.data);
+                        console.log("Parsed Face Auth data:", parsingData);
+
+                        if (parsingData.type === "Response") {
+                            console.log("Face Auth Response received");
+                            const xmlResponse = atob(parsingData.data);
+                            loader("Fetching Data...");
+
+                            // Send Close frame
+                            try {
+                                if (ws.readyState === WebSocket.OPEN) {
+                                    ws.send(JSON.stringify({ type: "Close", data: "" }));
+                                }
+                            } catch (e) {
+                                console.error("Error sending Close:", e);
+                            }
+
+                            // Wait for WebSocket close event
+                            ws.onclose = function (event) {
+                                console.log("Face Auth WebSocket closed after response");
+                                doSubmit(xmlResponse);
+                            };
+
+                            // Start WS close handshake
+                            try {
+                                if (ws.readyState === WebSocket.OPEN) {
+                                    ws.close();
+                                }
+                            } catch (e) {
+                                console.error("WebSocket close error:", e);
+                            }
+
+                            // 3. Teardown Safety Fallback Timeout
+                            submitTimeout = setTimeout(function () {
+                                console.log("WebSocket close safety timeout (" + TEARDOWN_SAFETY_MS + "ms) - submitting response");
+                                doSubmit(xmlResponse);
+                            }, TEARDOWN_SAFETY_MS);
+
+                        } else if (parsingData.type === "Error") {
+                            console.error("Face Auth Error");
+                            const xmlResponse = atob(parsingData.data);
+                            alert(xmlResponse);
+                            clearTimers();
+                            hiderLoader();
+                            $('#capture').show();
+
+                        } else if (parsingData.type === "Close") {
+                            console.log("Face Auth Close received");
+
+                        } else {
+                            if (ws.readyState === WebSocket.OPEN) {
+                                ws.send(JSON.stringify({ type: "Close", data: "" }));
+                            }
+                        }
+                    }
+                } catch (ex) {
+                    console.error("Face Auth message exception:", ex);
+                    alert("Exception: " + ex);
+                    clearTimers();
+                }
+            };
+
+        } catch (ex) {
+            console.error("Face Auth WebSocket creation error on " + wsUrl, ex);
+            if (candidateIndex + 1 < urlCandidates.length) {
+                candidateIndex++;
+                initWebSocketConnection();
+            } else {
+                showConnectionError("Unable to connect to Face Auth");
+            }
+        }
+    }
+
+    initWebSocketConnection();
+}
+
+
+function getHttpError(jqXHR) {
+    var err = "Unhandled Exception";
+    if (jqXHR.status === 0) {
+        err = 'Service Unavailable';
+    } else if (jqXHR.status === 404) {
+        err = 'Requested page not found';
+    } else if (jqXHR.status === 500) {
+        err = 'Internal Server Error';
+    } else if (jqXHR.statusText === 'parsererror') {
+        err = 'Requested JSON parse failed';
+    } else if (jqXHR.statusText === 'timeout') {
+        err = 'Time out error';
+    } else if (jqXHR.statusText === 'abort') {
+        err = 'Ajax request aborted';
+    } else {
+        err = 'Unhandled Error';
+    }
+    return err;
+}
